@@ -12,7 +12,7 @@ st.set_page_config(
     layout="wide",
 )
 
-FEATURE_COLS = [
+BASE_FEATURE_COLS = [
     "시멘트",
     "고로슬래그",
     "플라이애시",
@@ -35,7 +35,6 @@ INPUT_SPECS = {
     "양생일수": {"min": 1, "max": 365, "default": 28, "step": 1, "unit": "일"},
 }
 
-# 압축강도(MPa)별 일상 속 비교 물건/재료 (참고용 직관 비교)
 STRENGTH_REFERENCES = [
     {"mpa": 5.0, "item": "석고보드 · 굳은 흙벽돌", "desc": "가벼운 칸막이나 초저강도 시편 수준으로, 큰 하중을 버티기 어렵습니다."},
     {"mpa": 15.0, "item": "일반 붉은 벽돌 · 보도블록", "desc": "인도 블록이나 낮은 담장 등에 쓰이는 기본적인 압축강도 수준입니다."},
@@ -47,7 +46,6 @@ STRENGTH_REFERENCES = [
 
 
 def get_strength_comparison(pred_mpa: float) -> dict:
-    """예측된 압축강도와 가장 가까운 일상 속 물건/재료를 반환합니다."""
     nearest = min(STRENGTH_REFERENCES, key=lambda ref: abs(ref["mpa"] - pred_mpa))
     diff = pred_mpa - nearest["mpa"]
     if abs(diff) < 1.0:
@@ -65,7 +63,6 @@ def get_strength_comparison(pred_mpa: float) -> dict:
 
 
 def find_dataset(base_name: str) -> Path | None:
-    """저장소 루트나 하위 폴더에서 .xlsx 또는 .csv 파일을 찾습니다."""
     search_dirs = [Path("."), Path("data"), Path("datasets")]
     extensions = [".xlsx", ".csv"]
     for folder in search_dirs:
@@ -90,16 +87,30 @@ def load_dataset(path_str: str) -> pd.DataFrame:
 
 
 def validate_columns(df: pd.DataFrame, label: str) -> None:
-    missing = [col for col in FEATURE_COLS + [TARGET_COL] if col not in df.columns]
+    missing = [col for col in BASE_FEATURE_COLS + [TARGET_COL] if col not in df.columns]
     if missing:
         raise ValueError(f"{label}에 필요한 열이 없습니다: {', '.join(missing)}")
 
 
+def build_features(df: pd.DataFrame, use_log_curing: bool, add_derived: bool) -> pd.DataFrame:
+    feat_df = df[BASE_FEATURE_COLS].copy()
+    if use_log_curing:
+        feat_df["양생일수"] = np.log1p(feat_df["양생일수"].astype(float))
+    if add_derived:
+        binder = (
+            feat_df["시멘트"].astype(float)
+            + feat_df["고로슬래그"].astype(float)
+            + feat_df["플라이애시"].astype(float)
+        )
+        feat_df["결합재_합계"] = binder
+        feat_df["물결합재비"] = np.where(binder > 0, feat_df["물"].astype(float) / binder, 0.0)
+    return feat_df
+
+
 @st.cache_resource
-def fit_regression_model(train_df: pd.DataFrame):
-    """훈련 데이터 기준으로 StandardScaler와 다중선형회귀 모델을 학습합니다."""
-    clean = train_df[FEATURE_COLS + [TARGET_COL]].dropna().copy()
-    X_train = clean[FEATURE_COLS]
+def fit_regression_model(train_df: pd.DataFrame, use_log_curing: bool, add_derived: bool):
+    clean = train_df[BASE_FEATURE_COLS + [TARGET_COL]].dropna().copy()
+    X_train = build_features(clean, use_log_curing=use_log_curing, add_derived=add_derived)
     y_train = clean[TARGET_COL].to_numpy(dtype=float)
 
     scaler = StandardScaler()
@@ -112,16 +123,25 @@ def fit_regression_model(train_df: pd.DataFrame):
     train_metrics = {
         "n": len(clean),
         "r2": float(r2_score(y_train, train_pred)),
+        "mse": float(mean_squared_error(y_train, train_pred)),
         "rmse": float(np.sqrt(mean_squared_error(y_train, train_pred))),
         "mae": float(mean_absolute_error(y_train, train_pred)),
         "mean_y": float(np.mean(y_train)),
+        "feature_names": list(X_train.columns),
     }
     return scaler, model, train_metrics
 
 
-def evaluate_test_set(test_df: pd.DataFrame, scaler: StandardScaler, model: LinearRegression):
-    clean = test_df[FEATURE_COLS + [TARGET_COL]].dropna().copy()
-    X_test_scaled = scaler.transform(clean[FEATURE_COLS])
+def evaluate_test_set(
+    test_df: pd.DataFrame,
+    scaler: StandardScaler,
+    model: LinearRegression,
+    use_log_curing: bool,
+    add_derived: bool,
+):
+    clean = test_df[BASE_FEATURE_COLS + [TARGET_COL]].dropna().copy()
+    X_test = build_features(clean, use_log_curing=use_log_curing, add_derived=add_derived)
+    X_test_scaled = scaler.transform(X_test)
     y_test = clean[TARGET_COL].to_numpy(dtype=float)
     y_pred = model.predict(X_test_scaled)
 
@@ -132,6 +152,7 @@ def evaluate_test_set(test_df: pd.DataFrame, scaler: StandardScaler, model: Line
     test_metrics = {
         "n": len(clean),
         "r2": float(r2_score(y_test, y_pred)),
+        "mse": float(mean_squared_error(y_test, y_pred)),
         "rmse": float(np.sqrt(mean_squared_error(y_test, y_pred))),
         "mae": float(mean_absolute_error(y_test, y_pred)),
     }
@@ -165,7 +186,25 @@ def main():
         st.error(f"데이터 로드 중 오류가 발생했습니다: {e}")
         st.stop()
 
-    scaler, model, train_metrics = fit_regression_model(train_df)
+    st.markdown("#### ⚙️ 전처리 옵션")
+    opt1, opt2 = st.columns(2)
+    with opt1:
+        use_log_curing = st.toggle(
+            "log1p(양생일수) 비선형 변환 적용",
+            value=True,
+            help="양생일수의 비선형 강도 증가 패턴을 반영해 선형회귀 설명력(R²)을 높입니다.",
+        )
+    with opt2:
+        add_derived = st.toggle(
+            "도메인 파생변수 추가 (결합재_합계, 물결합재비)",
+            value=False,
+            help="결합재_합계와 물결합재비(W/B)를 추가해 모델 성능을 비교합니다.",
+        )
+
+    scaler, model, train_metrics = fit_regression_model(
+        train_df, use_log_curing=use_log_curing, add_derived=add_derived
+    )
+    active_features = train_metrics["feature_names"]
 
     st.info(
         f"로드된 데이터 — 훈련: `{train_path}` ({train_metrics['n']:,}행) | "
@@ -191,7 +230,7 @@ def main():
 
         with col_inputs:
             left_col, right_col = st.columns(2)
-            for idx, col_name in enumerate(FEATURE_COLS):
+            for idx, col_name in enumerate(BASE_FEATURE_COLS):
                 spec = INPUT_SPECS[col_name]
                 target_box = left_col if idx % 2 == 0 else right_col
                 with target_box:
@@ -231,7 +270,10 @@ def main():
                             )
 
         with col_output:
-            x_new = pd.DataFrame([user_inputs])[FEATURE_COLS]
+            raw_input_df = pd.DataFrame([user_inputs])[BASE_FEATURE_COLS]
+            x_new = build_features(
+                raw_input_df, use_log_curing=use_log_curing, add_derived=add_derived
+            )
             x_new_scaled = scaler.transform(x_new)
             pred_strength = float(model.predict(x_new_scaled)[0])
 
@@ -267,27 +309,40 @@ def main():
     with tab_perf:
         st.subheader("회귀 성능 지표")
         if test_df is not None:
-            test_metrics, pred_table = evaluate_test_set(test_df, scaler, model)
-            c1, c2, c3 = st.columns(3)
-            c1.metric("테스트 R²", f"{test_metrics['r2']:.4f}", delta=f"훈련 R²: {train_metrics['r2']:.4f}")
+            test_metrics, pred_table = evaluate_test_set(
+                test_df,
+                scaler,
+                model,
+                use_log_curing=use_log_curing,
+                add_derived=add_derived,
+            )
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("테스트 R²", f"{test_metrics['r2']:.4f}", delta=f"훈련: {train_metrics['r2']:.4f}")
             c2.metric(
-                "테스트 RMSE",
-                f"{test_metrics['rmse']:.2f} MPa",
-                delta=f"훈련 RMSE: {train_metrics['rmse']:.2f} MPa",
+                "테스트 MSE",
+                f"{test_metrics['mse']:.2f}",
+                delta=f"훈련: {train_metrics['mse']:.2f}",
                 delta_color="inverse",
             )
             c3.metric(
+                "테스트 RMSE",
+                f"{test_metrics['rmse']:.2f} MPa",
+                delta=f"훈련: {train_metrics['rmse']:.2f} MPa",
+                delta_color="inverse",
+            )
+            c4.metric(
                 "테스트 MAE",
                 f"{test_metrics['mae']:.2f} MPa",
-                delta=f"훈련 MAE: {train_metrics['mae']:.2f} MPa",
+                delta=f"훈련: {train_metrics['mae']:.2f} MPa",
                 delta_color="inverse",
             )
         else:
             pred_table = None
-            c1, c2, c3 = st.columns(3)
+            c1, c2, c3, c4 = st.columns(4)
             c1.metric("훈련 R²", f"{train_metrics['r2']:.4f}")
-            c2.metric("훈련 RMSE", f"{train_metrics['rmse']:.2f} MPa")
-            c3.metric("훈련 MAE", f"{train_metrics['mae']:.2f} MPa")
+            c2.metric("훈련 MSE", f"{train_metrics['mse']:.2f}")
+            c3.metric("훈련 RMSE", f"{train_metrics['rmse']:.2f} MPa")
+            c4.metric("훈련 MAE", f"{train_metrics['mae']:.2f} MPa")
 
         st.divider()
         st.subheader("표준화 회귀계수 (1σ 증가 시 예측 강도 변화량, MPa)")
@@ -295,7 +350,7 @@ def main():
 
         coef_df = pd.DataFrame(
             {
-                "독립변수": FEATURE_COLS,
+                "독립변수": active_features,
                 "표준화_회귀계수": np.round(model.coef_, 4),
                 "절대값": np.round(np.abs(model.coef_), 4),
             }
