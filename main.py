@@ -37,9 +37,9 @@ INPUT_SPECS = {
 
 
 def find_dataset(base_name: str) -> Path | None:
-    """저장소 루트나 하위 폴더에서 .csv 또는 .xlsx 데이터 파일을 찾습니다."""
+    """저장소 루트나 하위 폴더에서 .xlsx 또는 .csv 파일을 찾습니다."""
     search_dirs = [Path("."), Path("data"), Path("datasets")]
-    extensions = [".csv", ".xlsx"]
+    extensions = [".xlsx", ".csv"]
     for folder in search_dirs:
         for ext in extensions:
             candidate = folder / f"{base_name}{ext}"
@@ -51,12 +51,13 @@ def find_dataset(base_name: str) -> Path | None:
 @st.cache_data
 def load_dataset(path_str: str) -> pd.DataFrame:
     path = Path(path_str)
-    if path.suffix.lower() == ".csv":
-        return pd.read_csv(path)
-    if path.suffix.lower() == ".xlsx":
-        xls = pd.ExcelFile(path)
+    suffix = path.suffix.lower()
+    if suffix == ".xlsx":
+        xls = pd.ExcelFile(path, engine="openpyxl")
         sheet_name = path.stem if path.stem in xls.sheet_names else xls.sheet_names[0]
         return pd.read_excel(xls, sheet_name=sheet_name)
+    if suffix == ".csv":
+        return pd.read_csv(path)
     raise ValueError(f"지원하지 않는 파일 형식입니다: {path.suffix}")
 
 
@@ -111,14 +112,14 @@ def evaluate_test_set(test_df: pd.DataFrame, scaler: StandardScaler, model: Line
 
 def main():
     st.title("🏗️ 콘크리트 압축강도 예측기")
-    st.caption("GitHub 저장소 데이터(`concrete_train` · `concrete_test`) 기반 표준화 다중선형회귀 예측 웹앱")
+    st.caption("저장소 엑셀 데이터(`concrete_train.xlsx` · `concrete_test.xlsx`) 기반 표준화 다중선형회귀 예측 웹앱")
 
     train_path = find_dataset("concrete_train")
     test_path = find_dataset("concrete_test")
 
     if train_path is None:
         st.error(
-            "`concrete_train.csv` 또는 `concrete_train.xlsx` 파일을 찾을 수 없습니다. "
+            "`concrete_train.xlsx` 또는 `concrete_train.csv` 파일을 찾을 수 없습니다. "
             "저장소 루트 또는 `data/` 폴더에 파일을 배치해 주세요."
         )
         st.stop()
@@ -149,7 +150,6 @@ def main():
         ["🔮 독립변수 입력 및 강도 예측", "📊 모델 성능 및 회귀계수", "📁 저장소 데이터 보기"]
     )
 
-    # 1. 독립변수 값 입력 -> 압축강도 예측
     with tab_pred:
         st.subheader("독립변수(배합비 및 양생일수) 값 입력")
         input_mode = st.radio(
@@ -223,7 +223,6 @@ def main():
             m1.metric("결합재 합계", f"{binder_total:.1f} kg/m³")
             m2.metric("물결합재비 (W/B)", f"{wb_ratio:.2f}" if np.isfinite(wb_ratio) else "-")
 
-    # 2. 모델 성능 및 표준화 회귀계수
     with tab_perf:
         st.subheader("회귀 성능 지표")
         if test_df is not None:
@@ -269,7 +268,6 @@ def main():
             st.subheader("테스트 세트 예측 결과 미리보기 (상위 20행)")
             st.dataframe(pred_table.head(20), use_container_width=True, hide_index=True)
 
-    # 3. 저장소 데이터 확인
     with tab_data:
         st.subheader("훈련 데이터 미리보기")
         st.dataframe(train_df.head(15), use_container_width=True, hide_index=True)
