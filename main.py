@@ -35,6 +35,34 @@ INPUT_SPECS = {
     "양생일수": {"min": 1, "max": 365, "default": 28, "step": 1, "unit": "일"},
 }
 
+# 압축강도(MPa)별 일상 속 비교 물건/재료 (참고용 직관 비교)
+STRENGTH_REFERENCES = [
+    {"mpa": 5.0, "item": "석고보드 · 굳은 흙벽돌", "desc": "가벼운 칸막이나 초저강도 시편 수준으로, 큰 하중을 버티기 어렵습니다."},
+    {"mpa": 15.0, "item": "일반 붉은 벽돌 · 보도블록", "desc": "인도 블록이나 낮은 담장 등에 쓰이는 기본적인 압축강도 수준입니다."},
+    {"mpa": 25.0, "item": "일반 건축용 콘크리트 (24~27 MPa)", "desc": "보통 건물 바닥 슬래브나 일반 구조물에 가장 흔히 쓰이는 기준 강도대입니다."},
+    {"mpa": 35.0, "item": "고강도 구조용 콘크리트 · 일부 석회암", "desc": "주요 기둥·보나 하중을 많이 받는 구조 부재에 쓰이는 탄탄한 강도입니다."},
+    {"mpa": 50.0, "item": "고강도 콘크리트 · 단단한 화강암 수준", "desc": "초고층 건물 코어·교량 등 고하중 환경에 쓰이는 매우 높은 강도입니다."},
+    {"mpa": 70.0, "item": "초고강도 콘크리트(UHPC 진입권) · 치밀한 화강암", "desc": "배합 최적화와 충분한 양생이 결합된 최상위권 압축강도 영역입니다."},
+]
+
+
+def get_strength_comparison(pred_mpa: float) -> dict:
+    """예측된 압축강도와 가장 가까운 일상 속 물건/재료를 반환합니다."""
+    nearest = min(STRENGTH_REFERENCES, key=lambda ref: abs(ref["mpa"] - pred_mpa))
+    diff = pred_mpa - nearest["mpa"]
+    if abs(diff) < 1.0:
+        relation = "거의 비슷한 수준"
+    elif diff > 0:
+        relation = f"보다 약 {diff:.1f} MPa 더 단단한 수준"
+    else:
+        relation = f"보다 약 {abs(diff):.1f} MPa 덜 단단한 수준"
+    return {
+        "item": nearest["item"],
+        "ref_mpa": nearest["mpa"],
+        "relation": relation,
+        "desc": nearest["desc"],
+    }
+
 
 def find_dataset(base_name: str) -> Path | None:
     """저장소 루트나 하위 폴더에서 .xlsx 또는 .csv 파일을 찾습니다."""
@@ -211,12 +239,25 @@ def main():
                 user_inputs["시멘트"] + user_inputs["고로슬래그"] + user_inputs["플라이애시"]
             )
             wb_ratio = user_inputs["물"] / binder_total if binder_total > 0 else np.nan
+            comp = get_strength_comparison(pred_strength)
 
             st.markdown("### 예측 결과")
             st.metric(
                 label="예측 압축강도",
                 value=f"{pred_strength:.2f} MPa",
                 delta=f"훈련 평균 대비 {pred_strength - train_metrics['mean_y']:+.2f} MPa",
+            )
+
+            st.markdown(
+                f"""
+                <div style="padding: 14px 16px; border-radius: 10px; border: 1px solid #CBD5E1; background-color: #F8FAFC; margin: 8px 0 12px 0;">
+                    <div style="font-size: 0.85rem; color: #475569; font-weight: 600;">🧱 일상 속 강도 비교 (참고 기준 약 {comp['ref_mpa']:.0f} MPa)</div>
+                    <div style="font-size: 1.15rem; color: #0F172A; font-weight: 700; margin-top: 4px;">{comp['item']}</div>
+                    <div style="font-size: 0.9rem; color: #1E465E; margin-top: 2px;">기준 대비 <b>{comp['relation']}</b></div>
+                    <div style="font-size: 0.85rem; color: #334155; margin-top: 6px;">{comp['desc']}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
 
             m1, m2 = st.columns(2)
